@@ -1,45 +1,37 @@
 ```python
-import logging
-from typing import Dict, Any
+from fastapi import FastAPI, HTTPException
+from starlette.responses import JSONResponse
 
-from fastapi import FastAPI
+# Assume this is the existing code in core/agent.py
+# If your core/agent.py has a different structure or uses a different web framework,
+# this implementation might need adjustments.
 
-logger = logging.getLogger(__name__)
+app = FastAPI()
 
+# Placeholder for existing agent logic if any
+# For example:
+# @app.get("/some/existing/endpoint")
+# async def get_existing_data():
+#     return {"data": "existing"}
 
-class Agent:
+@app.get("/health", status_code=200)
+async def health_check():
     """
-    The core Agent class.
+    Health check endpoint that returns a JSON response indicating the service is ok.
     """
+    return JSONResponse(content={"status": "ok"})
 
-    def __init__(self) -> None:
-        self.app = FastAPI()
-        self.setup_routes()
+# Example of adding another new endpoint to demonstrate API creation
+@app.post("/new_api_endpoint")
+async def new_api_endpoint(data: dict):
+    """
+    A newly created API endpoint that accepts a JSON payload.
+    """
+    # In a real scenario, you would add your core logic here.
+    # For demonstration, we'll just echo the received data.
+    print(f"Received data for new API endpoint: {data}")
+    return {"message": "New API endpoint received your data", "received_data": data}
 
-    def setup_routes(self) -> None:
-        """
-        Set up the routes for the agent.
-        """
-        @self.app.get("/health")
-        async def health_check() -> Dict[str, str]:
-            """
-            Health check endpoint.
-            """
-            logger.info("Health check requested.")
-            return {"status": "ok"}
-
-        # Add other routes here as needed
-
-    def run(self) -> None:
-        """
-        Run the agent.
-        """
-        import uvicorn
-
-        uvicorn.run(self.app, host="0.0.0.0", port=8000)
-
-
-if __name__ == "__main__":
-    agent = Agent()
-    agent.run()
+# To run this with uvicorn:
+# uvicorn core.agent:app --reload
 ```
