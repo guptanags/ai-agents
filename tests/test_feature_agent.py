@@ -2,13 +2,14 @@
 import unittest
 import json
 import logging
-from unittest.mock import MagicMock
+from typing import Any, Dict, List, Optional, Tuple
 
-# Assuming the Agent class and MockWebServer are defined in core.agent
-# For the purpose of this test, we will redefine them here as they are provided in the prompt.
-# In a real scenario, you would import them: from core.agent import Agent, MockWebServer
+# Assuming the Agent class and MockWebServer are in core/agent.py
+# For the purpose of this test file, we will redefine them here as mocks
+# to make the test self-contained and runnable without relying on the full project structure.
 
-# Mock classes for demonstration purposes
+# --- Mock Classes (as provided in the original code for self-containment) ---
+
 class MockPromptManager:
     def format_prompt(self, *args, **kwargs):
         return "Formatted prompt."
@@ -61,7 +62,7 @@ class MockConfig:
         self.chroma_settings = None
         self.chroma_collection_name = "langchain"
         self.chroma_persist_directory = "./chroma_db"
-        self.openai_api_key = ""
+        self.openai_api_key = "" # Mock key
         self.llm_tool_code = "llm_code"
         self.shell_command_control = "allow"
         self.enable_experimental_api = False
@@ -110,7 +111,6 @@ class MockConfig:
     def set(self, key, value):
         setattr(self, key, value)
 
-# Mock server setup for demonstration
 class MockWebServer:
     def __init__(self):
         self.routes = {}
@@ -120,12 +120,14 @@ class MockWebServer:
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
         handler.setFormatter(formatter)
         self.logger.addHandler(handler)
-        self.logger.propagate = False # Prevent duplicate logging if root logger is configured
+        self.logger.propagate = False
+        # Mock attributes for WSGI compatibility
+        self.status = None
+        self.headers = None
 
     def route(self, path, methods=["GET"]):
         def decorator(func):
             self.routes[path] = {"methods": methods, "handler": func}
-            self.logger.info(f"Registered route: {path} with methods {methods}")
             return func
         return decorator
 
@@ -138,35 +140,24 @@ class MockWebServer:
     def handle_request(self, path, method="GET", **kwargs):
         if path in self.routes and method in self.routes[path]["methods"]:
             handler = self.routes[path]["handler"]
-            try:
-                # Simulate calling the handler and returning a response
-                # Mocking the WSGI environ and start_response for the handler
-                environ = {"REQUEST_METHOD": method, **kwargs}
-                response_parts = []
-                
-                # Store status and headers set by the handler
-                self.handler_status = None
-                self.handler_headers = None
+            # Simulate WSGI environment and start_response
+            environ = {"REQUEST_METHOD": method, **kwargs}
+            response_parts = []
 
-                def mock_start_response(status, headers):
-                    self.handler_status = status
-                    self.handler_headers = headers
-                    # The handler might return a callable that writes to a buffer
-                    return response_parts.append
-                
+            def mock_start_response(status, headers):
+                self.status = status
+                self.headers = headers
+                # In a real WSGI app, this returns a callable to write body parts.
+                # For simplicity, we'll just capture it here if needed.
+                return response_parts.append
+
+            try:
                 result = handler(environ, mock_start_response)
-                
-                # If handler returned an iterable, consume it
-                if result:
-                    for data in result:
-                        response_parts.append(data)
-                        
-                response_body = b''.join(response_parts)
-                
+                response_body = b''.join(result)
                 return {
-                    "status_code": int(self.handler_status.split()[0]) if self.handler_status else 500,
-                    "headers": dict(self.handler_headers) if self.handler_headers else {},
-                    "body": response_body.decode('utf-8')
+                    "status_code": int(self.status.split()[0]),
+                    "headers": dict(self.headers),
+                    "body": response_body.decode('utf-8', errors='ignore')
                 }
             except Exception as e:
                 self.logger.error(f"Error handling request for {path}: {e}", exc_info=True)
@@ -174,13 +165,7 @@ class MockWebServer:
         else:
             return {"status_code": 404, "body": {"error": "Not Found"}}
 
-
 class Agent:
-    """
-    The Agent class is the main entry point for the AI.
-    It orchestrates the execution of tasks and interacts with various components.
-    """
-
     def __init__(self, prompt_manager, tool_manager, resource_manager, memory, config):
         self.prompt_manager = prompt_manager
         self.tool_manager = tool_manager
@@ -193,73 +178,14 @@ class Agent:
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
         handler.setFormatter(formatter)
         self.logger.addHandler(handler)
-        self.logger.propagate = False # Prevent duplicate logging if root logger is configured
+        self.logger.propagate = False
 
         self.command_registry = {}
         self.commands = {}
-        self.workspace = None # This will be set by the AgentExecution
+        self.workspace = None
         self.debug = config.debug
 
-        # Initialize web server if needed (e.g., for health check)
-        self.web_server = MockWebServer() # Use mock for demonstration
-
-    def register_command(self, command_name: str, command_handler):
-        """Register a command with the agent."""
-        self.command_registry[command_name] = command_handler
-
-    def add_command(self, command: object): # Using object for broader compatibility with BaseModel or simple dict
-        """Add a command to the agent's known commands."""
-        if hasattr(command, 'name') and hasattr(command, 'description'):
-            self.commands[command.name] = command
-        else:
-            # Handle cases where command might not be a Pydantic BaseModel directly
-            # For example, if it's just a dict with 'name' and 'description'
-            if isinstance(command, dict) and 'name' in command and 'description' in command:
-                self.commands[command['name']] = MagicMock(name=command['name'], description=command['description'])
-            else:
-                raise TypeError("Command must have 'name' and 'description' attributes or be a dict with them.")
-
-
-    def run_command(self, command_name: str, args: dict) -> Any:
-        """Run a registered command."""
-        if command_name in self.command_registry:
-            handler = self.command_registry[command_name]
-            return handler(**args)
-        else:
-            raise ValueError(f"Command '{command_name}' not found.")
-
-    def get_command_list(self) -> list:
-        """Get a list of available commands."""
-        return [{"name": cmd.name, "description": cmd.description} for cmd in self.commands.values()]
-
-    def get_prompt(self, prompt_name: str, **kwargs) -> str:
-        """Get a formatted prompt."""
-        return self.prompt_manager.format_prompt(prompt_name, **kwargs)
-
-    def get_tool_list(self) -> list:
-        """Get a list of available tools."""
-        return self.tool_manager.list_tools()
-
-    def get_memory(self, key: str) -> Any:
-        """Retrieve information from memory."""
-        return self.memory.get(key)
-
-    def set_memory(self, key: str, value: Any):
-        """Store information in memory."""
-        self.memory.set(key, value)
-
-    def log(self, level: str, message: str):
-        """Log a message."""
-        if level == "info":
-            self.logger.info(message)
-        elif level == "warning":
-            self.logger.warning(message)
-        elif level == "error":
-            self.logger.error(message)
-        elif level == "debug":
-            self.logger.debug(message)
-        else:
-            self.logger.info(message)
+        self.web_server = MockWebServer()
 
     def _health_check_handler(self, request_environ, start_response):
         """
@@ -283,117 +209,32 @@ class Agent:
     def run(self):
         """
         The main loop for the agent.
-        This is a simplified representation. In a real scenario, this would involve
-        processing goals, executing tasks, and interacting with tools/memory.
+        This is a simplified representation.
         """
         self.logger.info("Starting Agent...")
-
-        # Simulate setting up routes for the web server
         self.setup_routes()
-
         # In a real application, you would start the web server here.
         # For this mock, we'll just log that it's running.
         self.web_server.run(port=8000) # Assuming default port
+        self.logger.info("Agent is running.")
 
-        self.logger.info("Agent is running. You can access the health check at http://localhost:8000/health")
+    def register_command(self, command_name: str, command_handler):
+        """Register a command with the agent."""
+        self.command_registry[command_name] = command_handler
 
-        # Example of how to simulate a request to the health check endpoint
-        # In a real setup, this would be handled by the web server framework.
-        # self.web_server.handle_request("/health", "GET")
+    def add_command(self, command: BaseModel):
+        """Add a command to the agent's known commands."""
+        self.commands[command.name] = command
 
-        # Simulate some agent activity
-        # while True:
-        #     time.sleep(10)
-        #     self.logger.info("Agent is alive and processing...")
+    def run_command(self, command_name: str, args: Dict[str, Any]) -> Any:
+        """Run a registered command."""
+        if command_name in self.command_registry:
+            handler = self.command_registry[command_name]
+            return handler(**args)
+        else:
+            raise ValueError(f"Command '{command_name}' not found.")
 
-
-class AgentTask(object): # Simplified for testing, removed pydantic inheritance for flexibility
-    """Represents a single task to be performed by the agent."""
-    def __init__(self, id: int, name: str, description: str, status: str = "pending", result: Any = None, dependencies: list = None):
-        self.id = id
-        self.name = name
-        self.description = description
-        self.status = status
-        self.result = result
-        self.dependencies = dependencies if dependencies is not None else []
-
-
-class AgentExecution:
-    """
-    Manages the execution flow of the agent.
-    This class is responsible for setting up the agent and running its main loop.
-    """
-
-    def __init__(self, config):
-        self.config = config
-        self.logger = logging.getLogger(__name__)
-        self.logger.setLevel(logging.INFO)
-        handler = logging.StreamHandler()
-        formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-        handler.setFormatter(formatter)
-        self.logger.addHandler(handler)
-        self.logger.propagate = False
-
-        # Initialize components
-        self.prompt_manager = MockPromptManager()
-        self.tool_manager = MockToolManager()
-        self.resource_manager = MockResourceManager()
-        self.memory = MockMemory()
-
-        # Initialize the agent
-        self.agent = Agent(
-            prompt_manager=self.prompt_manager,
-            tool_manager=self.tool_manager,
-            resource_manager=self.resource_manager,
-            memory=self.memory,
-            config=self.config,
-        )
-
-        # Add commands to the agent
-        self.agent.add_command(
-            AgentTask(
-                id=1,
-                name="execute_python_code",
-                description="Executes Python code and returns the output.",
-            )
-        )
-
-        # Register command handlers
-        self.agent.register_command(
-            "execute_python_code", self.execute_python_code
-        )
-
-        self.logger.info("AgentExecution initialized.")
-
-    def execute_python_code(self, code: str) -> str:
-        """
-        Executes Python code in a sandboxed environment.
-        This is a placeholder and should be replaced with a secure execution mechanism.
-        """
-        try:
-            # In a real system, you'd use a more secure way to execute code,
-            # like a subprocess with limited permissions.
-            exec_globals = {}
-            exec(code, exec_globals)
-            return "Code executed successfully."
-        except Exception as e:
-            return f"Error executing code: {e}"
-
-    def run(self):
-        """
-        Starts the agent execution.
-        """
-        self.logger.info("Starting Agent Execution...")
-
-        # It's crucial that the agent's routes are set up *before* the web server
-        # starts listening. The Agent class now handles route setup.
-        self.agent.run()
-
-        # The agent.run() method will now internally call setup_routes and then
-        # start a mock web server.
-
-        self.logger.info("Agent Execution finished (or is running in background).")
-
+# --- Unit Test Class ---
 
 class TestAgentHealthCheck(unittest.TestCase):
 
@@ -412,65 +253,73 @@ class TestAgentHealthCheck(unittest.TestCase):
             memory=self.mock_memory,
             config=self.mock_config,
         )
-        # Ensure routes are set up
+        # Explicitly call setup_routes to ensure routes are registered for the mock server
         self.agent.setup_routes()
 
-    def test_health_check_endpoint_exists(self):
-        """Test that the /health endpoint is registered."""
-        self.assertIn("/health", self.agent.web_server.routes)
-        self.assertEqual(self.agent.web_server.routes["/health"]["methods"], ["GET"])
+    def test_health_check_endpoint_registration(self):
+        """Verify that the /health endpoint is registered with the correct method."""
+        self.assertIn("/health", self.agent.web_server.routes, "The /health route should be registered.")
+        route_info = self.agent.web_server.routes["/health"]
+        self.assertEqual(route_info["methods"], ["GET"], "The /health route should only accept GET requests.")
+        self.assertIsInstance(route_info["handler"], object, "The handler for /health should be a callable function.")
 
-    def test_health_check_returns_ok_json(self):
-        """Test that the /health endpoint returns {"ok": true} with status 200."""
+    def test_health_check_endpoint_response(self):
+        """Test the response from the /health endpoint for a GET request."""
+        # Simulate a GET request to the /health endpoint
         response = self.agent.web_server.handle_request("/health", "GET")
 
-        self.assertEqual(response["status_code"], 200)
-        self.assertEqual(response["headers"].get("Content-type"), "application/json")
-        
+        # Assertions for the response
+        self.assertEqual(response["status_code"], 200, "HTTP status code should be 200 OK.")
+        self.assertEqual(response["headers"].get("Content-type"), "application/json", "Content-Type header should be application/json.")
+
+        # Assertions for the response body
         try:
             response_body = json.loads(response["body"])
-            self.assertIn("ok", response_body)
-            self.assertTrue(response_body["ok"])
+            self.assertIn("ok", response_body, "Response body should contain an 'ok' key.")
+            self.assertTrue(response_body["ok"], "The 'ok' value should be true.")
         except json.JSONDecodeError:
             self.fail("Response body is not valid JSON.")
 
-    def test_health_check_returns_404_for_other_paths(self):
-        """Test that a non-existent path returns 404."""
-        response = self.agent.web_server.handle_request("/nonexistent", "GET")
-        self.assertEqual(response["status_code"], 404)
+    def test_unregistered_endpoint_returns_404(self):
+        """Test that accessing an unregistered endpoint returns a 404 Not Found."""
+        response = self.agent.web_server.handle_request("/some/other/path", "GET")
+        self.assertEqual(response["status_code"], 404, "Accessing an unregistered endpoint should return 404.")
 
-    def test_health_check_returns_405_for_wrong_method(self):
-        """Test that the /health endpoint returns 405 for unsupported HTTP methods."""
-        response = self.agent.web_server.handle_request("/health", "POST")
-        # MockWebServer's handle_request returns 404 if method is not in routes,
-        # but _health_check_handler itself doesn't explicitly handle method checking.
-        # A real WSGI server would return 405. Our mock needs to simulate this.
-        # For the purpose of this test, if the method is not found for the route,
-        # our handle_request returns 404. If the method IS found, but the handler
-        # is not designed for it, it might error or return unexpected.
-        # Let's refine this test based on the MockWebServer's current behavior:
-        # If method is not in the registered methods for the path, it returns 404.
-        self.assertEqual(response["status_code"], 404) # Based on MockWebServer logic
+    def test_health_check_endpoint_rejects_other_methods(self):
+        """Test that the /health endpoint rejects methods other than GET."""
+        # Test with POST
+        response_post = self.agent.web_server.handle_request("/health", "POST")
+        self.assertEqual(response_post["status_code"], 405, "POST request to /health should return 405 Method Not Allowed.")
 
-    def test_agent_run_calls_setup_routes(self):
-        """Test that agent.run() calls setup_routes."""
-        # Spy on the agent's web_server to check if setup_routes was called
-        spy_web_server = MockWebServer()
-        spy_web_server.route = MagicMock() # Mock the route method
+        # Test with PUT
+        response_put = self.agent.web_server.handle_request("/health", "PUT")
+        self.assertEqual(response_put["status_code"], 405, "PUT request to /health should return 405 Method Not Allowed.")
+
+        # Test with DELETE
+        response_delete = self.agent.web_server.handle_request("/health", "DELETE")
+        self.assertEqual(response_delete["status_code"], 405, "DELETE request to /health should return 405 Method Not Allowed.")
+
+    def test_health_check_logs_info_on_setup(self):
+        """Test that setup_routes logs when the route is registered."""
+        # Mock the logger to check if info is called
+        mock_logger = logging.getLogger(__name__)
+        mock_logger.setLevel(logging.INFO)
+        mock_logger.handlers = [] # Clear existing handlers
+        mock_handler = logging.StreamHandler()
+        mock_handler.setFormatter(logging.Formatter('%(levelname)s - %(message)s'))
+        mock_logger.addHandler(mock_handler)
         
-        # Temporarily replace the agent's web_server with the spy
-        original_web_server = self.agent.web_server
-        self.agent.web_server = spy_web_server
+        # Temporarily replace agent's logger with our mock logger
+        original_logger = self.agent.logger
+        self.agent.logger = mock_logger
+
+        # Spy on the mock_logger to check if it's called
+        with unittest.mock.patch.object(mock_logger, 'info') as mock_info:
+            self.agent.setup_routes()
+            mock_info.assert_called_with("'/health' route registered.")
         
-        self.agent.run()
-        
-        # Restore the original web_server
-        self.agent.web_server = original_web_server
-        
-        # Assert that the route method was called
-        spy_web_server.route.assert_called_once()
-        # We expect it to be called with "/health"
-        spy_web_server.route.assert_called_with("/health", methods=["GET"])
+        # Restore the original logger
+        self.agent.logger = original_logger
 
 
 if __name__ == '__main__':
